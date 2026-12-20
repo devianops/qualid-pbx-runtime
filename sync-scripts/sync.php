@@ -37,6 +37,10 @@ unset($_pjsip_cfg, $_pjsip_before, $_pjsip_after);
 
 qualid_push_pbx_host($token);
 
+// Gateways must sync before the dialplan is written so the carrier endpoint
+// name (outbound_carrier_ep) is in config when qualid_write_dialplan() runs.
+qualid_sync_gateways($token);
+
 // Regenerate the IVR + trunk dialplan on every sync so fixes (e.g. caller-ID
 // extraction) take effect without requiring a full re-activation.
 // Only reloads the dialplan when the file actually changed.
@@ -53,7 +57,6 @@ unset($_dp_cfg, $_dp_before, $_dp_after);
 
 qualid_sync_extensions($token);
 qualid_sync_queues($token);
-qualid_sync_gateways($token);
 qualid_sync_cdr_to_qualid($token);
 qualid_send_heartbeat($token);
 qualid_sync_outbound($token);    // Dispatch pending outbound campaign calls

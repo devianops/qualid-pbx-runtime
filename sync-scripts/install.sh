@@ -43,14 +43,19 @@ mkdir -p "${AGI_BIN}"
 # 2. Copy sync scripts
 # ---------------------------------------------------------------------------
 log "Installing sync scripts..."
+# Strip Windows CRLF line endings from a file in-place (safe no-op on LF files).
+_lf() { sed -i 's/\r//' "$1" 2>/dev/null || true; }
+
 # Skip copy when running from the installed location (first-boot).
 # On auto-update SCRIPT_DIR is a temp extraction dir, so the paths differ.
 if [ "${SCRIPT_DIR}" != "${QUALID_DIR}/sync-scripts" ]; then
-    cp -f "${SCRIPT_DIR}/functions.inc.php" "${QUALID_DIR}/sync-scripts/"
-    cp -f "${SCRIPT_DIR}/sync.php"          "${QUALID_DIR}/sync-scripts/"
+    cp -f "${SCRIPT_DIR}/functions.inc.php" "${QUALID_DIR}/sync-scripts/"; _lf "${QUALID_DIR}/sync-scripts/functions.inc.php"
+    cp -f "${SCRIPT_DIR}/sync.php"          "${QUALID_DIR}/sync-scripts/"; _lf "${QUALID_DIR}/sync-scripts/sync.php"
     if [ -f "${SCRIPT_DIR}/deferred_rtp.php" ]; then
-        cp -f "${SCRIPT_DIR}/deferred_rtp.php" "${QUALID_DIR}/sync-scripts/"
+        cp -f "${SCRIPT_DIR}/deferred_rtp.php" "${QUALID_DIR}/sync-scripts/"; _lf "${QUALID_DIR}/sync-scripts/deferred_rtp.php"
     fi
+    # Also strip CRLF from install.sh itself so the next update doesn't break
+    _lf "${SCRIPT_DIR}/install.sh"
 fi
 
 # Always ensure update.sh is at the top-level path the updater service expects
@@ -59,8 +64,12 @@ fi
 _update_src="${SCRIPT_DIR}/update.sh"
 [ -f "${_update_src}" ] || _update_src="${QUALID_DIR}/sync-scripts/update.sh"
 if [ -f "${_update_src}" ]; then
-    cp -f "${_update_src}" "${QUALID_DIR}/update.sh"
-    chmod +x "${QUALID_DIR}/update.sh"
+    # Write to a temp file and mv atomically so the running update.sh process
+    # keeps its original inode open (and thus reads clean LF content to completion).
+    # cp -f + sed -i would corrupt the inode bash has open mid-execution.
+    sed 's/\r//' "${_update_src}" > "${QUALID_DIR}/update.sh.tmp"
+    chmod +x "${QUALID_DIR}/update.sh.tmp"
+    mv -f "${QUALID_DIR}/update.sh.tmp" "${QUALID_DIR}/update.sh"
 fi
 
 # Copy AGI scripts if present in the release.
@@ -71,11 +80,13 @@ fi
 #                                            an update wipes agi-bin)
 if ls "${SCRIPT_DIR}/../agi-bin/"*.php &>/dev/null 2>&1; then
     cp -f "${SCRIPT_DIR}/../agi-bin/"*.php "${AGI_BIN}/"
+    for _f in "${AGI_BIN}/"*.php; do _lf "${_f}"; done
     chown asterisk:asterisk "${AGI_BIN}/"*.php 2>/dev/null || true
     chmod 755 "${AGI_BIN}/"*.php
     # Also install to sync-scripts/agi/ so qualid_write_agi_files() finds them
     mkdir -p "${QUALID_DIR}/sync-scripts/agi"
     cp -f "${SCRIPT_DIR}/../agi-bin/"*.php "${QUALID_DIR}/sync-scripts/agi/"
+    for _f in "${QUALID_DIR}/sync-scripts/agi/"*.php; do _lf "${_f}"; done
     chown asterisk:asterisk "${QUALID_DIR}/sync-scripts/agi/"*.php 2>/dev/null || true
 fi
 
@@ -414,6 +425,25 @@ AMICFG
     fi
 else
     log "ami_bridge.py not found in release — skipping AMI bridge setup."
+fi
+
+# ---------------------------------------------------------------------------
+# 3c. One-time migration: remove WebRTC media settings from the trunk endpoint.
+#     webrtc=yes was mistakenly included in the QualidRemote_endpoint template —
+#     it requires res_srtp.so and breaks outbound calls. The carrier inbound
+#     endpoint never had these settings and inbound always worked; outbound did
+#     not because nobody tried it until the outbound-calling feature was added.
+# ---------------------------------------------------------------------------
+_pjsip_conf="/etc/asterisk/pjsip_qualid.conf"
+if [[ -f "${_pjsip_conf}" ]] && grep -q "^webrtc=yes" "${_pjsip_conf}"; then
+    sed -i '/^webrtc=yes$/d
+/^dtls_auto_generate_cert=yes$/d
+/^ice_support=yes$/d
+/^media_use_received_transport=yes$/d
+/^rtcp_mux=yes$/d
+/^allow=opus$/d' "${_pjsip_conf}"
+    log "Migration: removed WebRTC media settings from trunk endpoint (pjsip_qualid.conf)."
+    # No reload here — step 6 already reloads Asterisk at the end of install.
 fi
 
 # ---------------------------------------------------------------------------
